@@ -20,15 +20,31 @@ namespace {
 
 bool DebugOn() { static bool on = getenv("BATMON_DEBUG") != nullptr; return on; }
 
+// UTF-16 -> UTF-32 wstring (wchar_t is 32-bit on macOS), so names with emoji/surrogates survive.
 std::wstring CFToW(CFStringRef s) {
     if (!s) return {};
-    CFIndex n = CFStringGetLength(s);
-    std::wstring out;
-    out.reserve(n);
-    for (CFIndex i = 0; i < n; i++) out.push_back((wchar_t)CFStringGetCharacterAtIndex(s, i));
+    CFRange r = CFRangeMake(0, CFStringGetLength(s));
+    CFIndex bytes = 0;
+    CFStringGetBytes(s, r, kCFStringEncodingUTF32LE, '?', false, nullptr, 0, &bytes);
+    std::wstring out(bytes / sizeof(wchar_t), L'\0');
+    if (bytes) CFStringGetBytes(s, r, kCFStringEncodingUTF32LE, '?', false, (UInt8*)out.data(), bytes, nullptr);
     return out;
 }
 std::wstring NSToW(NSString* s) { return s ? CFToW((__bridge CFStringRef)s) : std::wstring(); }
+
+// "0x004C" -> 0x004C; 0 when missing or malformed.
+unsigned short HexId(id v) {
+    if (![v isKindOfClass:[NSString class]]) return 0;
+    return (unsigned short)strtoul([(NSString*)v UTF8String], nullptr, 16);
+}
+
+int IntRegProp(io_registry_entry_t e, CFStringRef key) {
+    int n = 0;
+    CFTypeRef v = IORegistryEntryCreateCFProperty(e, key, kCFAllocatorDefault, 0);
+    if (v && CFGetTypeID(v) == CFNumberGetTypeID()) CFNumberGetValue((CFNumberRef)v, kCFNumberIntType, &n);
+    if (v) CFRelease(v);
+    return n;
+}
 
 std::wstring Lower(std::wstring s) {
     for (auto& c : s) c = (wchar_t)towlower((wint_t)c);
@@ -73,7 +89,11 @@ void ScrapeIORegistry(std::vector<MacBattery>& out) {
             CFTypeRef addr = IORegistryEntryCreateCFProperty(e, CFSTR("DeviceAddress"), kCFAllocatorDefault, 0);
             if (addr && CFGetTypeID(addr) == CFStringGetTypeID()) b.address = CFToW((CFStringRef)addr);
             if (addr) CFRelease(addr);
-            if (!b.name.empty()) out.push_back(b);
+            b.vid = (unsigned short)IntRegProp(e, CFSTR("VendorID"));
+            b.pid = (unsigned short)IntRegProp(e, CFSTR("ProductID"));
+            // Apple keyboards often publish an empty Product; keep them, the address merges them
+            // with the system_profiler entry that carries the user-visible name.
+            if (!b.name.empty() || !b.address.empty()) out.push_back(b);
         }
         if (pct) CFRelease(pct);
         IOObjectRelease(e);
@@ -90,12 +110,30 @@ void ParseDeviceEntry(NSDictionary* entry, std::vector<MacBattery>& out) {
         int kind = KindFromMinorType(props[@"device_minorType"]);
         id lvl = props[@"device_batteryLevelMain"];
         bool hasBattery = [lvl isKindOfClass:[NSString class]];
+        // Earbuds (AirPods, Beats) report Left/Right/Case instead of a main level.
+        std::wstring detail;
+        int budsMin = -1;
+        auto part = [&](NSString* key, const wchar_t* label, bool counts) {
+            id v = props[key];
+            if (![v isKindOfClass:[NSString class]]) return;
+            int pct = [(NSString*)v intValue];
+            wchar_t buf[32];
+            swprintf(buf, 32, L"%ls%ls %d%%", detail.empty() ? L"" : L", ", label, pct);
+            detail += buf;
+            if (counts && (budsMin < 0 || pct < budsMin)) budsMin = pct;
+        };
+        part(@"device_batteryLevelLeft", L"L", true);
+        part(@"device_batteryLevelRight", L"R", true);
+        part(@"device_batteryLevelCase", L"case", false);
         // Keep known battery peripherals visible even when the system has no current level (e.g.
         // just after waking, before CoreBluetooth re-reads).
-        if (!hasBattery && kind < 0) continue;
+        if (!hasBattery && budsMin < 0 && kind < 0) continue;
         MacBattery b;
         b.name = NSToW(name);
-        b.percent = hasBattery ? [(NSString*)lvl intValue] : -1;
+        b.percent = hasBattery ? [(NSString*)lvl intValue] : budsMin;
+        b.detail = detail;
+        b.vid = HexId(props[@"device_vendorID"]);
+        b.pid = HexId(props[@"device_productID"]);
         b.via = L"Bluetooth";
         b.kind = kind;
         id addr = props[@"device_address"];
@@ -111,10 +149,20 @@ void ScrapeSystemProfiler(std::vector<MacBattery>& out) {
         task.arguments = @[@"SPBluetoothDataType", @"-json"];
         NSPipe* pipe = [NSPipe pipe];
         task.standardOutput = pipe;
-        task.standardError = [NSPipe pipe];
+        // stderr is discarded: an unread pipe would fill up and block system_profiler forever.
+        task.standardError = [NSFileHandle fileHandleWithNullDevice];
         @try { [task launch]; } @catch (NSException* ex) { return; }
+        // Never let a hung system_profiler wedge polling: kill it after 20 s (EOF ends the read).
+        dispatch_block_t killer = dispatch_block_create((dispatch_block_flags_t)0, ^{
+            if (task.running) [task terminate];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC),
+                       dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), killer);
         NSData* data = [pipe.fileHandleForReading readDataToEndOfFile];
         [task waitUntilExit];
+        dispatch_block_cancel(killer);
+        if (task.terminationStatus != 0 && DebugOn())
+            fprintf(stderr, "[ble] system_profiler exited with %d\n", task.terminationStatus);
         if (!data.length) return;
         id root = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         if (![root isKindOfClass:[NSDictionary class]]) return;
@@ -143,18 +191,28 @@ std::vector<MacBattery> MacPollBluetoothBatteries(int /*timeoutMs*/) {
     ScrapeSystemProfiler(sp);   // names, kinds, cached levels; keeps a device visible after wake
     ScrapeIORegistry(sp);       // Apple Magic devices
 
-    // Merge by lowercased name/address: first-seen wins for identity/kind, a known percent beats -1.
+    // Merge by Bluetooth address (IORegistry writes "aa-bb-..", system_profiler "AA:BB:.."), else
+    // by lowercased name: first-seen wins for identity/kind, a known percent beats -1.
+    auto normAddr = [](std::wstring a) {
+        for (auto& c : a) c = c == L'-' ? L':' : (wchar_t)towlower((wint_t)c);
+        return a;
+    };
     std::map<std::wstring, MacBattery> merged;
     for (const auto& b : sp) {
-        std::wstring key = Lower(b.name.empty() ? b.address : b.name);
+        std::wstring key = b.address.empty() ? (b.name.empty() ? L"" : L"name:" + Lower(b.name))
+                                             : normAddr(b.address);
         if (key.empty()) continue;
         auto& m = merged[key];
-        if (m.name.empty()) m = b;
+        if (m.name.empty() && m.address.empty()) m = b;
+        if (m.name.empty()) m.name = b.name;
         if (b.address.size() && m.address.empty()) m.address = b.address;
         if (b.kind >= 0 && m.kind < 0) m.kind = b.kind;
         if (b.percent >= 0 && m.percent < 0) m.percent = b.percent;
+        if (m.detail.empty()) m.detail = b.detail;
+        if (!m.pid && b.pid) { m.vid = b.vid; m.pid = b.pid; }
     }
     std::vector<MacBattery> out;
-    for (auto& [k, v] : merged) out.push_back(v);
+    for (auto& [k, v] : merged)
+        if (!v.name.empty()) out.push_back(v);
     return out;
 }

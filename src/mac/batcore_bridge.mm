@@ -42,6 +42,7 @@ extern "C" BatmonResult batmon_poll(void) {
         b.full = d.full ? 1 : 0;
         b.connected = d.connected ? 1 : 0;
         b.vid = d.vid;
+        b.pid = d.pid;
     }
     return r;
 }

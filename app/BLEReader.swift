@@ -27,7 +27,11 @@ final class BLEReader: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
         let t = DispatchWorkItem { [weak self] in self?.finish() }
         timeout = t
         DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: t)  // safety cap
-        if central.state == .poweredOn { start() }  // else wait for state callback
+        switch central.state {
+        case .poweredOn: start()
+        case .unknown, .resetting: break  // wait for centralManagerDidUpdateState
+        default: finish()                 // off / unauthorized / unsupported: nothing to read
+        }
     }
 
     private func start() {
@@ -63,7 +67,11 @@ final class BLEReader: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
 
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
         guard completion != nil else { return }
-        if c.state == .poweredOn { start() } else { finish() }  // off / unauthorized -> no results
+        switch c.state {
+        case .poweredOn: start()
+        case .unknown, .resetting: break  // transient; the timeout still caps the wait
+        default: finish()                 // off / unauthorized -> no results
+        }
     }
 
     func centralManager(_ c: CBCentralManager, didConnect p: CBPeripheral) {

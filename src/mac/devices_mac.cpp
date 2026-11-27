@@ -13,6 +13,8 @@
 #include "../hid.h"
 #include "ble_mac.h"
 
+void PollNintendo(PollContext& ctx);  // nintendo_mac.cpp: Switch Pro Controller / Joy-Con
+
 std::vector<DeviceStatus> PollAllDevices() {
     PollContext ctx;
     ctx.colls = EnumHid();
@@ -28,6 +30,7 @@ std::vector<DeviceStatus> PollAllDevices() {
     PollCorsair(ctx);
     PollHyperX(ctx);
     PollPlayStation(ctx);    // DualShock 4 / DualSense over USB or Bluetooth HID
+    PollNintendo(ctx);       // Switch Pro Controller / Joy-Con (also 8BitDo pads in S mode)
     PollCoolerMaster(ctx);
     PollFinalmouse(ctx);     // UltralightX / Starlight X dongles
     PollLamzu(ctx);          // LAMZU wireless mice
@@ -59,6 +62,9 @@ std::vector<DeviceStatus> PollAllDevices() {
         s.name = b.name;
         s.key = ctx.StableKey(b.address.empty() ? b.name : (L"bt:" + b.address));
         s.via = b.via;
+        s.detail = b.detail;
+        s.vid = b.vid;
+        s.pid = b.pid;
         s.percent = b.percent;
         s.kind = b.kind >= 0 ? (DeviceKind)b.kind : GuessKind(b.name);
         s.connected = true;

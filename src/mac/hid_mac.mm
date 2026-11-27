@@ -66,11 +66,13 @@ int IntProp(IOHIDDeviceRef d, CFStringRef key) {
 std::wstring StrProp(IOHIDDeviceRef d, CFStringRef key) {
     CFTypeRef v = IOHIDDeviceGetProperty(d, key);
     if (!v || CFGetTypeID(v) != CFStringGetTypeID()) return {};
+    // UTF-16 -> UTF-32 (macOS wchar_t), keeping surrogate pairs intact.
     CFStringRef s = (CFStringRef)v;
-    CFIndex len = CFStringGetLength(s);
-    std::wstring out;
-    out.reserve(len);
-    for (CFIndex i = 0; i < len; i++) out.push_back((wchar_t)CFStringGetCharacterAtIndex(s, i));
+    CFRange r = CFRangeMake(0, CFStringGetLength(s));
+    CFIndex bytes = 0;
+    CFStringGetBytes(s, r, kCFStringEncodingUTF32LE, '?', false, nullptr, 0, &bytes);
+    std::wstring out(bytes / sizeof(wchar_t), L'\0');
+    if (bytes) CFStringGetBytes(s, r, kCFStringEncodingUTF32LE, '?', false, (UInt8*)out.data(), bytes, nullptr);
     return out;
 }
 

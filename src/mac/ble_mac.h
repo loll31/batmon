@@ -11,7 +11,10 @@ struct MacBattery {
     std::wstring name;
     std::wstring address;   // Bluetooth address or registry id, for stable keys / dedup
     std::wstring via;       // "Bluetooth"
+    std::wstring detail;    // e.g. "L 80%, R 75%, case 40%" for earbuds
     int percent = -1;
+    unsigned short vid = 0; // Bluetooth vendor id (0x004C Apple), 0 = unknown
+    unsigned short pid = 0; // product id, e.g. 0x2014 AirPods Pro 2
     int kind = -1;          // DeviceKind value from the BT minor type; -1 = unknown (guess by name)
 };
 

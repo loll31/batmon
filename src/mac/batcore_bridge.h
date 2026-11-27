@@ -23,6 +23,7 @@ typedef struct {
     int full;                // bool: on power and fully charged
     int connected;           // bool: false means the receiver is present but the device is off
     uint16_t vid;            // USB/Bluetooth vendor id (picks the brand color)
+    uint16_t pid;            // product id, 0 when unknown (picks a model-specific icon)
 } BatmonDevice;
 
 typedef struct {

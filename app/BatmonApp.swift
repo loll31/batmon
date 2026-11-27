@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let model = BatteryModel()
     private var statusBar: StatusBarController?
     private var cancellable: AnyCancellable?
+    private var watcher: DeviceWatcher?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let controller = StatusBarController(model: model)
@@ -26,9 +27,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .sink { devices in controller.sync(devices: devices) }
         model.startIfNeeded()
 
+        // Add or remove a device the moment it connects or disconnects, without waiting for a poll.
+        let w = DeviceWatcher { [weak self] in self?.model.deviceChanged() }
+        w.start()
+        watcher = w
+
         // Re-poll the moment the Mac wakes, so batteries reappear without waiting for the next tick.
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(systemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        batmon_shutdown()
     }
 
     @objc private func systemDidWake() {

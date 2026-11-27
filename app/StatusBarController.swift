@@ -54,6 +54,15 @@ final class StatusBarController: NSObject {
         ("Game Controller", "gamecontroller.fill"),
         ("Speaker", "hifispeaker.fill"),
         ("Microphone", "mic.fill"),
+        ("AirPods", "airpods"),
+        ("AirPods Pro", "airpods.pro|airpodspro"),
+        ("AirPods Max", "airpods.max|airpodsmax"),
+        ("Magic Mouse", "magicmouse.fill"),
+        ("Magic Trackpad", "custom:trackpad"),
+        ("Magic Keyboard", "custom:keyboard"),
+        ("Magic Keyboard with Touch ID", "custom:keyboard.touchid"),
+        ("Magic Keyboard with Numeric Keypad", "custom:keyboard.numpad"),
+        ("Magic Keyboard with Touch ID and Numeric Keypad", "custom:keyboard.numpad.touchid"),
     ]
 
     init(model: BatteryModel) {
@@ -64,10 +73,12 @@ final class StatusBarController: NSObject {
         setupControlItem()
     }
 
-    /// The SF Symbol to show for a device: a user override if set, otherwise an auto choice. The BT
-    /// minor type reports a trackpad as a "Mouse", so special-case the name for a proper glyph.
+    /// The icon id to show for a device (see DeviceIcons.swift): a user override if set, then a
+    /// model-specific Apple/Beats icon, then a generic icon for the device kind. The BT minor type
+    /// reports a trackpad as a "Mouse", so special-case the name for a proper glyph.
     private func symbol(for d: Device) -> String {
         if let override = iconOverrides[d.id] { return override }
+        if let apple = appleIconID(vid: d.vid, pid: d.pid, name: d.name, kind: d.kind) { return apple }
         if d.name.localizedCaseInsensitiveContains("trackpad") {
             return "rectangle.and.hand.point.up.left.fill"
         }
@@ -88,6 +99,7 @@ final class StatusBarController: NSObject {
             items[d.id] = item
             configure(item, for: d)
         }
+        updateControlIcon()
         updateControlMenu()
     }
 
@@ -95,9 +107,8 @@ final class StatusBarController: NSObject {
 
     private func configure(_ item: NSStatusItem, for d: Device) {
         guard let button = item.button else { return }
-        let img = NSImage(systemSymbolName: symbol(for: d), accessibilityDescription: d.name)
-        img?.isTemplate = true
-        button.image = img
+        button.image = deviceIcon(symbol(for: d), description: d.name)
+            ?? deviceIcon(kindSymbol(d.kind), description: d.name)
         button.imagePosition = .imageLeading
         button.imageHugsTitle = true
 
@@ -135,6 +146,7 @@ final class StatusBarController: NSObject {
         m.addItem(hide)
         m.addItem(.separator())
         addAction(m, "Refresh Now", #selector(refreshAction), key: "r")
+        addAction(m, "About Batmon", #selector(aboutAction), key: "")
         addAction(m, "Quit Batmon", #selector(quitAction), key: "q")
         return m
     }
@@ -147,10 +159,7 @@ final class StatusBarController: NSObject {
             it.target = self
             it.representedObject = ["id": d.id, "symbol": sym ?? ""]
             it.state = (current == sym) ? .on : .off
-            if let sym, let img = NSImage(systemSymbolName: sym, accessibilityDescription: label) {
-                img.isTemplate = true
-                it.image = img
-            }
+            if let sym, let img = deviceIcon(sym, description: label) { it.image = img }
             sub.addItem(it)
         }
         return sub
@@ -160,12 +169,27 @@ final class StatusBarController: NSObject {
 
     private func setupControlItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        let img = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: "Batmon")
-        img?.isTemplate = true
-        item.button?.image = img
         item.button?.toolTip = "Batmon — show/hide devices"
         controlItem = item
+        updateControlIcon()
         updateControlMenu()
+    }
+
+    /// Battery glyph for the control item, filled to the lowest connected battery level.
+    private func updateControlIcon() {
+        guard let button = controlItem?.button else { return }
+        let symbol: String
+        switch model.lowestPercent {
+        case nil: symbol = "battery.100percent"
+        case let p? where p < 13: symbol = "battery.0percent"
+        case let p? where p < 38: symbol = "battery.25percent"
+        case let p? where p < 63: symbol = "battery.50percent"
+        case let p? where p < 88: symbol = "battery.75percent"
+        default: symbol = "battery.100percent"
+        }
+        let img = NSImage(systemSymbolName: symbol, accessibilityDescription: "Batmon")
+        img?.isTemplate = true
+        button.image = img
     }
 
     private func updateControlMenu() {
@@ -174,7 +198,14 @@ final class StatusBarController: NSObject {
         if lastDevices.isEmpty {
             addDisabled(m, model.lastUpdated == nil ? "Scanning…" : "No wireless devices")
         } else {
-            addDisabled(m, "Show in Menu Bar")
+            // One toggle for every device: show all when any is hidden, otherwise hide all.
+            let anyHidden = lastDevices.contains { hidden.contains($0.id) }
+            if anyHidden {
+                addAction(m, "Show All in Menu Bar", #selector(showAllAction), key: "")
+            } else {
+                addAction(m, "Hide All", #selector(hideAllAction), key: "")
+            }
+            m.addItem(.separator())
             for d in lastDevices {
                 let name = d.name.isEmpty ? "Unknown device" : d.name
                 let suffix = d.percent >= 0 ? "  \(d.percent)%" : ""
@@ -187,6 +218,7 @@ final class StatusBarController: NSObject {
         }
         m.addItem(.separator())
         addAction(m, "Refresh Now", #selector(refreshAction), key: "r")
+        addAction(m, "About Batmon", #selector(aboutAction), key: "")
         addAction(m, "Quit Batmon", #selector(quitAction), key: "q")
         item.menu = m
     }
@@ -196,6 +228,16 @@ final class StatusBarController: NSObject {
     @objc private func toggleDevice(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
         if hidden.contains(id) { hidden.remove(id) } else { hidden.insert(id) }
+        sync(devices: lastDevices)
+    }
+
+    @objc private func showAllAction() {
+        hidden.subtract(lastDevices.map(\.id))
+        sync(devices: lastDevices)
+    }
+
+    @objc private func hideAllAction() {
+        hidden.formUnion(lastDevices.map(\.id))
         sync(devices: lastDevices)
     }
 
@@ -213,6 +255,7 @@ final class StatusBarController: NSObject {
     }
 
     @objc private func refreshAction() { model.refresh() }
+    @objc private func aboutAction() { AboutWindow.shared.show() }
     @objc private func quitAction() { NSApplication.shared.terminate(nil) }
 
     // ---- helpers ----

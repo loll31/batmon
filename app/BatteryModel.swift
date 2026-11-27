@@ -17,6 +17,7 @@ struct Device: Identifiable {
     let full: Bool
     let connected: Bool
     let vid: UInt16
+    let pid: UInt16
 }
 
 @MainActor
@@ -29,6 +30,9 @@ final class BatteryModel: ObservableObject {
     private var started = false
     private let ble = BLEReader()  // live BLE battery reads (CoreBluetooth, main queue)
     private var bleCache: [String: Int] = [:]  // last-known BLE level per device name
+    private var refreshAgain = false           // a refresh was asked for while one was running
+    private var debounce: DispatchWorkItem?
+    private var followUp: DispatchWorkItem?
 
     /// The lowest connected battery level, for the menu-bar glyph. nil when nothing is known.
     var lowestPercent: Int? {
@@ -48,8 +52,22 @@ final class BatteryModel: ObservableObject {
         }
     }
 
+    /// Refresh after a device connected or disconnected. Events arrive in bursts (Bluetooth plus
+    /// each HID interface), so wait for them to settle, then poll again a few seconds later: a device
+    /// that just connected often has no battery value until the system has read it.
+    func deviceChanged() {
+        debounce?.cancel()
+        followUp?.cancel()
+        let now = DispatchWorkItem { [weak self] in self?.refresh() }
+        let later = DispatchWorkItem { [weak self] in self?.refresh() }
+        debounce = now
+        followUp = later
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: now)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: later)
+    }
+
     func refresh() {
-        guard !polling else { return }
+        guard !polling else { refreshAgain = true; return }
         polling = true
         // Run the (blocking) poll on a plain GCD background thread, not the Swift cooperative pool:
         // poll() blocks on CoreBluetooth / system_profiler, and blocking a cooperative thread can
@@ -63,6 +81,11 @@ final class BatteryModel: ObservableObject {
                 self.devices = BatteryModel.sort(d)
                 self.lastUpdated = Date()
                 self.polling = false
+                if self.refreshAgain {   // a device changed mid-poll: poll again so it isn't missed
+                    self.refreshAgain = false
+                    self.refresh()
+                    return
+                }
                 // Then refresh with a fresh BLE read (e.g. a knob macOS hasn't re-read after wake).
                 self.ble.read { levels in
                     MainActor.assumeIsolated { self.applyBLE(levels) }
@@ -134,7 +157,8 @@ final class BatteryModel: ObservableObject {
                 charging: d.charging != 0,
                 full: d.full != 0,
                 connected: d.connected != 0,
-                vid: d.vid))
+                vid: d.vid,
+                pid: d.pid))
         }
         return out
     }

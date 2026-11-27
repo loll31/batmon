@@ -12,10 +12,12 @@ FRAMEWORKS := -framework IOKit -framework CoreFoundation -framework Foundation -
 
 # ---- C++/Obj-C++ core (everything except the CLI's main) → static library -------------------
 DRIVERS   := $(wildcard src/drivers/*.cpp)
-CORE_CPP  := $(DRIVERS) src/mac/devices_mac.cpp
+CORE_CPP  := $(DRIVERS) src/mac/devices_mac.cpp src/mac/nintendo_mac.cpp
 CORE_MM   := src/mac/hid_mac.mm src/mac/ble_mac.mm src/mac/batcore_bridge.mm
 CORE_OBJ  := $(patsubst src/%.cpp,build/%.o,$(CORE_CPP)) $(patsubst src/%.mm,build/%.o,$(CORE_MM))
 LIB       := build/libbatcore.a
+
+$(CORE_OBJ): $(wildcard src/mac/*.h) src/devices.h src/hid.h
 
 $(LIB): $(CORE_OBJ)
 	libtool -static -o $@ $^
@@ -26,7 +28,7 @@ build/%.o: src/%.cpp
 
 build/%.o: src/%.mm
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) -fobjc-arc -c $< -o $@
 
 # ---- CLI harness ----------------------------------------------------------------------------
 cli: build/batmon-cli
@@ -38,19 +40,24 @@ APP       := build/Batmon.app
 SWIFT_SRC := $(wildcard app/*.swift)
 
 app: $(APP)
-$(APP): $(LIB) $(SWIFT_SRC) app/Info.plist
+$(APP): $(LIB) $(SWIFT_SRC) app/Info.plist app/AppIcon.icns
 	@mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	cp app/Info.plist $(APP)/Contents/Info.plist
+	cp app/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
 	swiftc -O -parse-as-library -target $(DEPLOY) \
 	  -import-objc-header src/mac/batcore_bridge.h \
 	  $(SWIFT_SRC) \
 	  -o $(APP)/Contents/MacOS/batmon \
 	  -L build -lbatcore -lc++ \
-	  $(FRAMEWORKS) -framework AppKit -framework SwiftUI
+	  $(FRAMEWORKS) -framework AppKit -framework SwiftUI -framework IOBluetooth
 	codesign --force --sign - --timestamp=none $(APP)
 	@echo "Built $(APP) — launch with: open $(APP)"
+
+# Regenerate the app icon (app/AppIcon.icns is committed; only needed after editing the script).
+icon:
+	swift tools/make_icon.swift
 
 clean:
 	rm -rf build
 
-.PHONY: cli app clean
+.PHONY: cli app icon clean

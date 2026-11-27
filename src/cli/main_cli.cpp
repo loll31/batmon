@@ -34,6 +34,7 @@ int main(int argc, char** argv) {
         if (d.full) printf(" full");
         if (!d.detail.empty()) printf(" | %s", WideToUtf8(d.detail).c_str());
         printf("  [id=%s]", WideToUtf8(d.key).c_str());
+        if (d.pid) printf(" %04X:%04X", d.vid, d.pid);
         printf("\n");
     }
     return 0;
